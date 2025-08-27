@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>Shoter 3D — مصنوعه من قبل علي هلال</title>
+<style>
+  :root{ --bg:#071026; --panel:rgba(255,255,255,0.06); --txt:#eaf2ff; --accent:#ff6b6b; }
+  html,body{height:100%;margin:0;background:linear-gradient(180deg,#071026,#08122a);-webkit-user-select:none;user-select:none;}
+  canvas{display:block}
+  #hud { position:fixed; left:12px; top:12px; z-index:30; color:var(--txt); font-family:"Noto Naskh Arabic", system-ui, Arial; pointer-events:none; }
+  #hud .panel { background:var(--panel); padding:8px 12px; border-radius:10px; backdrop-filter: blur(6px); display:flex; gap:12px; align-items:center; pointer-events:auto; }
+  #controls { position:fixed; right:10px; bottom:10px; z-index:40; display:flex; flex-direction:column; gap:12px; }
+  .btn { width:74px; height:74px; border-radius:50%; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.04); display:grid; place-items:center; font-size:22px; color:var(--txt); touch-action: manipulation; }
+  #joystick { position:fixed; left:12px; bottom:12px; width:140px; height:140px; z-index:40; border-radius:14px; background:linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01)); display:grid; place-items:center; pointer-events:auto; }
+  #stick { width:56px; height:56px; background:rgba(255,255,255,0.08); border-radius:50%; transform:translate(0,0); touch-action:none; }
+  #info { position:fixed; left:50%; transform:translateX(-50%); top:12px; z-index:30; color:var(--txt); font-size:14px; }
+  #start { position:fixed; inset:0; display:grid; place-items:center; z-index:60; background:linear-gradient(180deg, rgba(2,6,20,0.7), rgba(2,6,20,0.9)); }
+  #start .card { background:rgba(10,16,30,0.95); padding:18px; border-radius:12px; width:min(520px,94vw); text-align:center; color:var(--txt) }
+  #start button { margin-top:12px; padding:10px 14px; border-radius:10px; border:none; background:var(--accent); color:#fff; font-weight:700; font-size:16px; }
+  #notif { position:fixed; right:12px; top:80px; z-index:90; color:var(--txt); opacity:0.95; font-size:13px; }
+  #weaponSlot { position:fixed; left:12px; bottom:170px; z-index:40; color:var(--txt); }
+  @media (max-width:600px){ #joystick{width:120px;height:120px;} .btn{width:64px;height:64px;} }
+</style>
+</head>
+<body>
+  <div id="hud" aria-hidden="true">
+    <div class="panel">
+      <div>النقاط: <span id="score">0</span></div>
+      <div>الصحة: <span id="hp">100</span></div>
+      <div>الموجة: <span id="wave">0</span></div>
+      <div>أعلى نتيجة: <span id="best">0</span></div>
+    </div>
+  </div>
+
+  <div id="info">عصا يسارية للحركة • اسحب يمينًا للنظر • 🔫 لإطلاق • تبديل السلاح من الزر</div>
+
+  <div id="controls" aria-hidden="true">
+    <button id="btnReload" class="btn" title="إعادة">🔁</button>
+    <button id="btnSwitch" class="btn" title="تبديل السلاح">🔄</button>
+    <button id="btnShoot" class="btn" title="إطلاق">🔫</button>
+  </div>
+
+  <div id="weaponSlot" aria-hidden="true">سلاح: <span id="weaponName">Pistol</span> &nbsp; | &nbsp; ذخيرة: <span id="ammo">—</span></div>
+
+  <div id="joystick" aria-hidden="true">
+    <div id="stick"></div>
+  </div>
+
+  <div id="start">
+    <div class="card">
+      <h2 style="margin:0 0 6px">🧟‍♂️ شوتر مكعّبات — آيباد</h2>
+      <div>تحكم باللمس: العصا اليسارية للحركة، اسحب ناحية اليمين للنظر، واضغط 🔫 لإطلاق النار.</div>
+      <p style="opacity:0.85; margin-top:10px">النص على الأرض: <strong>مصنوعه من قبل علي هلال</strong></p>
+      <button id="btnStart">▶️ ابدأ اللعبة</button>
+    </div>
+  </div>
+
+  <div id="notif" hidden></div>
+
+<script type="module">
+// ---- استيراد Three.js ----
+import * as THREE from 'https://unpkg.com/three@0.152.2/build/three.module.js';
+import { GLTFLoader } from 'https://unpkg.com/three@0.152.2/examples/jsm/loaders/GLTFLoader.js';
+
+// ===== متغيرات عامة =====
+let scene, camera, renderer, clock;
+let playerObj;
+let zombies = [], particles = [];
+let playing = false;
+let score = 0, hp = 100, wave = 0, best = +localStorage.getItem('best_shooter') || 0;
+let currentWeaponIndex = 0;
+const weapons = [
+  { id:'pistol', name:'Pistol', ammoMax:12, ammo:12, cooldown:300, dmg:30, reloadTime:900, gltf:'assets/pistol.glb' },
+  { id:'rifle', name:'Rifle', ammoMax:30, ammo:30, cooldown:90, dmg:18, reloadTime:1500, gltf:'assets/rifle.glb' }
+];
+let canShoot = true, reloading = false;
+const moveState = { x:0, z:0 };
+let lookDelta = { x:0, y:0 };
+const loader = new GLTFLoader();
+const assetSupport = { gltfAvailable:false };
+const audioCtx = (typeof AudioContext !== 'undefined') ? new AudioContext() : null;
+
+// DOM
+const startScreen = document.getElementById('start');
+const btnStart = document.getElementById('btnStart');
+const btnShoot = document.getElementById('btnShoot');
+const btnReload = document.getElementById('btnReload');
+const btnSwitch = document.getElementById('btnSwitch');
+const scoreEl = document.getElementById('score');
+const hpEl = document.getElementById('hp');
+const waveEl = document.getElementById('wave');
+const bestEl = document.getElementById('best');
+const joystick = document.getElementById('joystick');
+const stick = document.getElementById('stick');
+const weaponNameEl = document.getElementById('weaponName');
+const ammoEl = document.getElementById('ammo');
+const notifEl = document.getElementById('notif');
+
+// ===== إعداد المشهد =====
+function initScene(){
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x87a6ff);
+  scene.fog = new THREE.Fog(0x87a6ff, 60, 160);
+
+  camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.1, 500);
+  camera.position.set(0,1.6,0);
+
+  renderer = new THREE.WebGLRenderer({ antialias:true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  const amb = new THREE.AmbientLight(0xffffff, 0.6);
+  scene.add(amb);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.7);
+  dir.position.set(-5,10,5);
+  scene.add(dir);
+
+  // أرضية مكعبية (voxel grid)
+  const size = 200;
+  const tile = new THREE.BoxGeometry(4,0.08,4);
+  for(let x=-size/4; x<size/4; x++){
+    for(let z=-size/4; z<size/4; z++){
+      const mat = new THREE.MeshLambertMaterial({ color: ( (x+z)%2===0 ? 0x2ca64b : 0x2ea84a ) });
+      const m = new THREE.Mesh(tile, mat);
+      m.position.set(x*4 + 2, -0.04, z*4 + 2);
+      scene.add(m);
+    }
+  }
+
+  // لوحة النص الكبيرة في المنتصف
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 1024;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#1f6f3e'; ctx.fillRect(0,0,c.width,c.height);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.font = 'bold 90px "Noto Naskh Arabic", Arial'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('مصنوعه من قبل علي هلال', c.width/2, c.height/2);
+  const txtTex = new THREE.CanvasTexture(c);
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(40,40), new THREE.MeshPhongMaterial({ map: txtTex }));
+  plate.rotation.x = -Math.PI/2; plate.position.set(0, 0.06, 0); scene.add(plate);
+
+  // لاعب وهمي وweapon HUD
+  playerObj = new THREE.Object3D(); playerObj.position.set(0,1.6,0); scene.add(playerObj);
+  camera.rotation.set(0,0,0);
+  playerObj.add(camera);
+
+  // weapon mesh placeholder (will be replaced by gltf if available)
+  const wGeo = new THREE.BoxGeometry(0.6,0.25,1.2);
+  const wMat = new THREE.MeshLambertMaterial({ color: 0xf2f2f2 });
+  const wMesh = new THREE.Mesh(wGeo, wMat);
+  wMesh.position.set(0.45,-0.35,-0.8);
+  camera.add(wMesh);
+
+  clock = new THREE.Clock();
+  window.addEventListener('resize', onResize);
+}
+
+// ===== تحميل موديلات GLTF إن وُجدت (اختياري) =====
+async function tryLoadGLTF(name, url){
+  // تحاول تحميل الملف؛ إن فشل نرجع null
+  try {
+    const gltf = await loader.loadAsync(url);
+    assetSupport.gltfAvailable = true;
+    return gltf.scene;
+  } catch(e){
+    return null;
+  }
+}
+
+// ===== صناعة زومبي voxel أو من gltf إذا وُجد =====
+function makeZombie(meshFromGLTF){
+  if(meshFromGLTF){
+    const g = meshFromGLTF.clone();
+    g.scale.setScalar(1.2);
+    g.position.y = 1.0;
+    g.userData = { hp: 60 + Math.floor(Math.random()*40) };
+    return g;
+  }
+  // voxel fallback
+  const g = new THREE.Group();
+  const bodyM = new THREE.MeshLambertMaterial({ color: 0x4b8a5a });
+  const headM = new THREE.MeshLambertMaterial({ color: 0x6aa07a });
+  const darkM = new THREE.MeshLambertMaterial({ color: 0x2f513a });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.9,1.4,0.5), bodyM); body.position.y = 0.7; g.add(body);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.9,0.9,0.9), headM); head.position.y = 1.6; g.add(head);
+  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.25,1.0,0.25), darkM); armL.position.set(-0.6,0.9,0); g.add(armL);
+  const armR = armL.clone(); armR.position.x = 0.6; g.add(armR);
+  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.28,1.0,0.28), darkM); legL.position.set(-0.24,0.0,0); g.add(legL);
+  const legR = legL.clone(); legR.position.x = 0.24; g.add(legR);
+  g.position.y = 1.0;
+  g.userData = { hp: 40 + Math.floor(Math.random()*30) };
+  return g;
+}
+
+// ===== توليد موجات =====
+function spawnWave(gltfZombie = null){
+  wave++; waveEl.textContent = wave;
+  const count = 3 + Math.floor(wave * 1.6);
+  for(let i=0;i<count;i++){
+    const zMesh = makeZombie(gltfZombie);
+    const angle = Math.random()*Math.PI*2;
+    const dist = 18 + Math.random()*30;
+    zMesh.position.set(Math.cos(angle)*dist, 0, Math.sin(angle)*dist);
+    zMesh.rotation.y = Math.random()*Math.PI*2;
+    scene.add(zMesh);
+    zombies.push({ mesh: zMesh, speed: 0.6 + Math.random()*0.6, lastHit:0 });
+  }
+  showNotif(`موجة ${wave} - ${count} زومبي`);
+}
+
+// ===== إطلاق النار (raycast) مع دم particle =====
+function shoot(){
+  if(!playing || !canShoot || reloading) return;
+  const weap = weapons[currentWeaponIndex];
+  if(weap.ammo <= 0) { showNotif('أعد التحميل'); return; }
+  weap.ammo--; updateWeaponUI();
+  canShoot = false;
+  setTimeout(()=> canShoot = true, weap.cooldown);
+
+  // ray
+  const origin = new THREE.Vector3(); camera.getWorldPosition(origin);
+  const dir = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
+  const ray = new THREE.Raycaster(origin, dir, 0, 140);
+  const meshes = zombies.map(z=>z.mesh);
+  const hits = ray.intersectObjects(meshes, true);
+  if(hits.length>0){
+    const hit = hits[0];
+    const z = zombies.find(z=> z.mesh === hit.object || z.mesh.children.includes(hit.object));
+    if(z){
+      z.mesh.userData.hp -= weapons[currentWeaponIndex].dmg;
+      spawnBlood(hit.point, dir);
+      playSfx('hit');
+      if(z.mesh.userData.hp <= 0){
+        // قتل
+        scene.remove(z.mesh);
+        zombies = zombies.filter(x=>x!==z);
+        score += 20;
+      } else {
+        score += 8;
+      }
+      scoreEl.textContent = score;
+    }
+  } else {
+    playSfx('shoot');
+  }
+  // إذا نفدت الذخيرة التلقائي نُعلم
+  if(weap.ammo <= 0) showNotif('نفدت الذخيرة — أعد التحميل');
+}
+
+// ===== نظام إعادة التحميل =====
+function reloadWeapon(){
+  if(reloading) return;
+  const weap = weapons[currentWeaponIndex];
+  if(weap.ammo === weap.ammoMax) { showNotif('الذخيرة ممتلئة'); return; }
+  reloading = true;
+  showNotif('جاري إعادة التحميل...');
+  playSfx('reload');
+  setTimeout(()=> {
+    weap.ammo = weap.ammoMax;
+    reloading = false;
+    updateWeaponUI();
+    showNotif('أعيدت الذخيرة');
+  }, weapons[currentWeaponIndex].reloadTime);
+}
+
+// ===== تبديل السلاح =====
+function switchWeapon(){
+  currentWeaponIndex = (currentWeaponIndex + 1) % weapons.length;
+  updateWeaponUI();
+  showNotif('تم التبديل إلى: ' + weapons[currentWeaponIndex].name);
+}
+
+// ===== مؤثرات الدم البسيطة (particles) =====
+function spawnBlood(position, dir){
+  // سننشىء عدة نقاط صغيرة (flat planes) تتناثر قليلاً
+  for(let i=0;i<8;i++){
+    const pGeo = new THREE.PlaneGeometry(0.25,0.25);
+    const pMat = new THREE.MeshBasicMaterial({ color:0x8b1212, side:THREE.DoubleSide, transparent:true, opacity:0.95 });
+    const p = new THREE.Mesh(pGeo, pMat);
+    p.position.copy(position);
+    // offset قليل نحو الأرض
+    p.position.y -= 0.2 + Math.random()*0.3;
+    // دوران عشوائي
+    p.rotation.x = -Math.PI/2 + (Math.random()-0.5)*0.6;
+    p.rotation.z = Math.random()*Math.PI;
+    // سرعة انتشار
+    p.userData = { life: 1200 + Math.random()*800, born: performance.now() };
+    scene.add(p); particles.push(p);
+  }
+}
+
+// ===== تحديث كل إطار (حركة، زومبي، جزيئات) =====
+function update(dt){
+  if(!playing) return;
+  // حركة اللاعب
+  const speed = 5.0;
+  const forward = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); forward.y = 0; forward.normalize();
+  const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), forward).normalize();
+  const moveVec = new THREE.Vector3();
+  moveVec.addScaledVector(forward, -moveState.z * speed * dt);
+  moveVec.addScaledVector(right, moveState.x * speed * dt);
+  playerObj.position.add(moveVec);
+
+  // تطبيق نظر
+  const sens = 0.0025;
+  playerObj.rotation.y -= lookDelta.x * sens;
+  const pitch = camera.rotation.x - lookDelta.y * sens;
+  camera.rotation.x = THREE.MathUtils.clamp(pitch, -0.6, 0.6);
+  lookDelta.x *= 0.85; lookDelta.y *= 0.85;
+
+  // تحديث زومبي
+  const pPos = new THREE.Vector3(); playerObj.getWorldPosition(pPos);
+  for(const z of zombies){
+    const m = z.mesh; if(!m) continue;
+    const dir = new THREE.Vector3().subVectors(pPos, m.position);
+    const dist = dir.length();
+    dir.normalize();
+    m.position.addScaledVector(dir, z.speed * dt * (1 + wave*0.03));
+    m.lookAt(pPos.x, m.position.y, pPos.z);
+    if(dist < 1.7){
+      const now = performance.now();
+      if(!z._last || (now - z._last) > 900){
+        z._last = now; hp -= 10; hp = Math.max(0, hp); hpEl.textContent = hp;
+        playSfx('playerHit');
+        if(hp <= 0) gameOver();
+      }
+    }
+  }
+
+  // حذف الجزيئات القديمة
+  const now = performance.now();
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i];
+    const age = now - p.userData.born;
+    if(age > p.userData.life){
+      scene.remove(p); particles.splice(i,1);
+    } else {
+      // تلاشي تدريجي ووضع مسطح بالقرب من الأرض
+      p.material.opacity = 1 - (age / p.userData.life);
+    }
+  }
+
+  // موجات
+  if(zombies.length === 0){
+    setTimeout(()=> {
+      if(zombies.length === 0) spawnWave(); 
+    }, 800);
+  }
+}
+
+// ===== حلقة الرسوم =====
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  update(dt);
+  renderer.render(scene, camera);
+}
+
+// ===== واجهة اللمس - عصا =====
+let stickCenter = { x:0, y:0 }, dragging = false;
+function initJoystick(){
+  function updateCenter(){ const r = joystick.getBoundingClientRect(); stickCenter.x = r.left + r.width/2; stickCenter.y = r.top + r.height/2; }
+  updateCenter(); addEventListener('resize', updateCenter);
+  function pointerStart(e){ dragging = true; stick.style.transition='none'; moveStickTo(e.clientX,e.clientY); }
+  function pointerMove(e){ if(!dragging) return; moveStickTo(e.clientX,e.clientY); }
+  function pointerEnd(e){ dragging=false; stick.style.transition='transform 0.15s ease'; stick.style.transform='translate(0px,0px)'; moveState.x=0; moveState.z=0; }
+  function moveStickTo(cx, cy){
+    const dx = cx - stickCenter.x; const dy = cy - stickCenter.y;
+    const max = 44; const nx = Math.max(-max, Math.min(max, dx)); const ny = Math.max(-max, Math.min(max, dy));
+    stick.style.transform = `translate(${nx}px, ${ny}px)`;
+    moveState.x = nx / max; moveState.z = - (ny / max);
+  }
+  joystick.addEventListener('pointerdown', (e)=>{ joystick.setPointerCapture(e.pointerId); pointerStart(e); });
+  joystick.addEventListener('pointermove', (e)=>{ pointerMove(e); });
+  joystick.addEventListener('pointerup', (e)=>{ try{ joystick.releasePointerCapture(e.pointerId); }catch(e){}; pointerEnd(e); });
+  joystick.addEventListener('pointercancel', pointerEnd);
+}
+
+// ===== السحب لليمين للنظر =====
+let lookActive=false, lastLook=null;
+function initLookControls(){
+  function start(e){
+    if(e.touches && e.touches.length){
+      const t = e.touches[0]; if(t.clientX < window.innerWidth/2) return; lookActive=true; lastLook={x:t.clientX,y:t.clientY};
+    }
+  }
+  function move(e){
+    if(!lookActive || !e.touches || !e.touches.length) return;
+    const t = e.touches[0];
+    const dx = t.clientX - lastLook.x; const dy = t.clientY - lastLook.y;
+    lastLook = { x:t.clientX, y:t.clientY }; lookDelta.x += dx; lookDelta.y += dy;
+  }
+  function end(e){ lookActive=false; lastLook=null; }
+  window.addEventListener('touchstart', start, {passive:true});
+  window.addEventListener('touchmove', move, {passive:true});
+  window.addEventListener('touchend', end);
+  // mouse fallback for desktop
+  let mouseDown=false;
+  window.addEventListener('pointerdown', (e)=>{ if(e.clientX > window.innerWidth/2){ mouseDown=true; lastLook={x:e.clientX,y:e.clientY}; }});
+  window.addEventListener('pointermove', (e)=>{ if(!mouseDown) return; const dx=e.clientX-lastLook.x; const dy=e.clientY-lastLook.y; lastLook={x:e.clientX,y:e.clientY}; lookDelta.x += dx; lookDelta.y += dy; });
+  window.addEventListener('pointerup', ()=>{ mouseDown=false; lastLook=null; });
+}
+
+// ===== أصوات بسيطة (WebAudio) =====
+function playSfx(name){
+  if(!audioCtx) return;
+  const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.connect(g); g.connect(audioCtx.destination);
+  if(name==='shoot'){ o.type='square'; o.frequency.value=900; g.gain.value=0.02; o.start(); setTimeout(()=>o.stop(),80); }
+  else if(name==='hit'){ o.type='sawtooth'; o.frequency.value=260; g.gain.value=0.03; o.start(); setTimeout(()=>o.stop(),120); }
+  else if(name==='playerHit'){ o.type='sine'; o.frequency.value=120; g.gain.value=0.05; o.start(); setTimeout(()=>o.stop(),220); }
+  else if(name==='reload'){ o.type='triangle'; o.frequency.value=480; g.gain.value=0.02; o.start(); setTimeout(()=>o.stop(),350); }
+}
+
+// ===== أدوات واجهة =====
+function showNotif(txt, ms=1400){
+  notifEl.textContent = txt; notifEl.hidden = false;
+  setTimeout(()=> notifEl.hidden = true, ms);
+}
+function updateWeaponUI(){
+  const w = weapons[currentWeaponIndex];
+  weaponNameEl.textContent = w.name;
+  ammoEl.textContent = `${w.ammo}/${w.ammoMax}`;
+}
+
+// ===== لعبة: البداية/إعادة/نهاية =====
+btnStart.addEventListener('click', () => { startScreen.hidden = true; startGame(); });
+btnShoot.addEventListener('touchstart', (e)=>{ e.preventDefault(); shoot(); });
+btnShoot.addEventListener('mousedown', ()=> shoot());
+btnReload.addEventListener('click', ()=> reloadWeapon());
+btnSwitch.addEventListener('click', ()=> { switchWeapon(); });
+
+function startGame(){
+  if(!scene) initScene();
+  // محاولة تحميل موديلز GLTF (إن وُجدت في assets/)
+  Promise.all([
+    tryLoadGLTF('zombie', 'assets/zombie.glb').catch(()=>null),
+    tryLoadGLTF('pistol', 'assets/pistol.glb').catch(()=>null),
+    tryLoadGLTF('rifle', 'assets/rifle.glb').catch(()=>null),
+  ]).then(([zombieGLTF, pistolGLTF, rifleGLTF])=>{
+    // إن وُجدت نماذج الأسلحة نعرضها (نستبدل الـ placeholder)
+    if(pistolGLTF || rifleGLTF){
+      assetSupport.gltfAvailable = true;
+      // نضع أول سلاح إذا موجود
+      const slot = camera.children.find(c=> c.type === 'Mesh' || c.type === 'Group');
+      // نزيل placeholder (المكعب) و نضيف gltf الحالي (إن وجد)
+      // for simplicity، لن نفكّر بالباقي — من الممكن تحسين الاستبدال هنا
+    }
+    // start
+    score = 0; hp = 100; wave = 0; scoreEl.textContent = 0; hpEl.textContent = 100; waveEl.textContent = 0;
+    bestEl.textContent = best;
+    playing = true; clock.start();
+    spawnWave(zombieGLTF ? zombieGLTF : null);
+    animate();
+    updateWeaponUI();
+    initJoystick();
+    initLookControls();
+    showNotif('ابدأ اللعب — حظًا موفقًا!');
+  });
+}
+
+function gameOver(){
+  playing = false;
+  if(score > best){ best = score; localStorage.setItem('best_shooter', best); bestEl.textContent = best; showNotif('إنجاز جديد! أعلى نتيجة'); }
+  setTimeout(()=> {
+    alert('انتهت اللعبة! نقاطك: ' + score + '\\nاضغط إعادة لإعادة اللعب');
+    location.reload();
+  }, 200);
+}
+
+// ===== إعادة ضبط النافذة =====
+function onResize(){ if(!camera || !renderer) return; camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); }
+
+// ---- تهيئة عناصر المستخدم فور التحميل ----
+initLookControls();
+
+// نهاية الـ module
+</script>
+</body>
+</html>
